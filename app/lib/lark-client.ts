@@ -38,6 +38,21 @@ export interface ApprovalInstanceResponse {
   start_time: string;
   end_time: string;
   form: string;
+  task_list?: Array<{
+    id?: string;
+    task_id?: string;
+    node_name?: string;
+    status?: string;
+    user_id?: string;
+  }>;
+}
+
+export interface ApprovalAttachment {
+  url: string;
+  title: string;
+  fileSize: number;
+  type: "file" | "image";
+  extra?: string;
 }
 
 /** Tên hiển thị dễ hiểu cho loại field của Lark Base */
@@ -304,6 +319,29 @@ export class LarkBaseClient {
       );
     }
     return res.data.data;
+  }
+
+  async listApprovalComments(instanceCode: string, userId: string): Promise<string[]> {
+    const headers = await this.authHeader();
+    const res = await this.http.get<{
+      code: number;
+      msg: string;
+      data?: { items?: Array<{ content?: string }> };
+    }>(`/approval/v4/instances/${encodeURIComponent(instanceCode)}/comments`, {
+      headers,
+      params: { page_size: 100, user_id_type: "user_id", user_id: userId },
+    });
+    if (res.data.code !== 0) throw new LarkApiError(`Láº¥y comment Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
+    return (res.data.data?.items ?? []).map(item => item.content ?? "");
+  }
+
+  async createApprovalComment(instanceCode: string, userId: string, text: string, files: ApprovalAttachment[]): Promise<void> {
+    const headers = await this.authHeader();
+    const res = await this.http.post(`/approval/v4/instances/${encodeURIComponent(instanceCode)}/comments`, {
+      content: JSON.stringify({ text, files }),
+      disable_bot: true,
+    }, { headers, params: { user_id_type: "user_id", user_id: userId } });
+    if (res.data.code !== 0) throw new LarkApiError(`ThÃªm file vÃ o phiáº¿u Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
   }
 
   async listRecords(options?: {

@@ -1,5 +1,27 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Gắn file xuất VAT vào phiếu Approval
+
+Webhook của bot nhận sự kiện cập nhật task Approval tại `/api/bot/lark/events`. Khi task `PENDING` thuộc node **Hệ thống xuất file** của quy trình tăng giảm hàng hóa, bot dùng `Request No.` trên form để tìm `request no.` trong Base rồi thêm file từ `file xuất VAT` vào comment của phiếu. Comment hiển thị cùng phiếu và có file đính kèm.
+
+Các biến môi trường cần có:
+
+```env
+LARK_BOT_APP_ID=cli_...
+LARK_BOT_APP_SECRET=...
+LARK_VERIFICATION_TOKEN=...
+LARK_BOT_BASE_APP_TOKENS=KlNib1aTDaVGsOs7q2xltAojguf
+LARK_VAT_APPROVAL_CODE=B7AB0E71-6E4D-4DF8-A9A2-1207A9068881
+LARK_VAT_BASE_APP_TOKEN=KlNib1aTDaVGsOs7q2xltAojguf
+LARK_VAT_TABLE_ID=tblgjUMxlHPVAqzc
+LARK_VAT_APPROVAL_REQUEST_FIELD=Request No.
+LARK_VAT_REQUEST_FIELD=request no.
+LARK_VAT_FILE_FIELD=file xuất VAT
+LARK_VAT_NODE_NAME=Hệ thống xuất file
+```
+
+Trong Developer Console, đặt callback URL của app trỏ tới `https://<host>/api/bot/lark/events` và đăng ký sự kiện `approval.task.status_changed_v4` với scope `approval:task:read`, ngoài event nhắn tin đang dùng. Bot cần quyền Approval để đọc phiếu/tạo comment, cùng quyền và quyền truy cập Base/attachment của app. Chỉ bật xử lý sau khi endpoint đã deploy; event URL verification dùng chung `LARK_VERIFICATION_TOKEN` và, nếu bật mã hóa sự kiện, `LARK_ENCRYPT_KEY`.
+
 ## Embedding in a workspace iframe
 
 Set `FRAME_ANCESTORS` to a space-separated list of allowed ancestor origins, including scheme and optional port, for example:
