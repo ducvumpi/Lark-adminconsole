@@ -25,8 +25,9 @@ export async function POST(request: Request) {
   let payload;
   try {
     payload = decodeLarkEvent(await request.text(), request.headers, token, process.env.LARK_ENCRYPT_KEY?.trim());
-  } catch {
-    console.warn("Lark bot: rejected", { reason: "invalid_event_auth" });
+  } catch (error) {
+    const authReason = error instanceof Error ? error.message : "unknown_auth_error";
+    console.warn("Lark bot: rejected", { reason: "invalid_event_auth", authReason });
     return Response.json({ error: "Invalid Lark event" }, { status: 401 });
   }
   if (payload.type === "url_verification" && typeof payload.challenge === "string") {
