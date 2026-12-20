@@ -49,6 +49,7 @@ export interface ApprovalInstanceResponse {
 
 export interface ApprovalAttachment {
   url: string;
+  fileToken?: string;
   title: string;
   fileSize: number;
   type: "file" | "image";
@@ -345,10 +346,20 @@ export class LarkBaseClient {
     if (res.data.code !== 0) throw new LarkApiError(`ThÃªm file vÃ o phiáº¿u Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
   }
 
-  async uploadApprovalFile(fileName: string, fileUrl: string): Promise<string> {
-    const source = new URL(fileUrl);
-    if (source.protocol !== "https:") throw new Error("VAT file URL must use HTTPS.");
-    const fileResponse = await fetch(source, { signal: AbortSignal.timeout(20000) });
+  async uploadApprovalFile(fileName: string, fileUrl: string, fileToken?: string): Promise<string> {
+    let fileResponse: Response;
+    if (fileToken) {
+      const headers = await this.authHeader();
+      const { apiBaseUrl } = this.config;
+      fileResponse = await fetch(
+        `${apiBaseUrl.replace(/\/+$/, "")}/drive/v1/medias/${encodeURIComponent(fileToken)}/download`,
+        { headers, signal: AbortSignal.timeout(20000) },
+      );
+    } else {
+      const source = new URL(fileUrl);
+      if (source.protocol !== "https:") throw new Error("VAT file URL must use HTTPS.");
+      fileResponse = await fetch(source, { signal: AbortSignal.timeout(20000) });
+    }
     if (!fileResponse.ok) throw new Error(`VAT file download failed (${fileResponse.status}).`);
     const bytes = await fileResponse.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > 50 * 1024 * 1024) throw new Error("VAT file must be between 1 byte and 50 MB.");

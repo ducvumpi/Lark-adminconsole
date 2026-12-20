@@ -99,11 +99,12 @@ function attachments(value: unknown): ApprovalAttachment[] {
     if (!entry || typeof entry !== "object") return [];
     const item = entry as Record<string, unknown>;
     const url = typeof item.url === "string" ? item.url : typeof item.download_url === "string" ? item.download_url : "";
+    const fileToken = typeof item.file_token === "string" ? item.file_token : typeof item.token === "string" ? item.token : undefined;
     const title = text(item.name ?? item.title) || "File xuất VAT";
     const size = Number(item.size ?? item.file_size ?? 0);
-    if (!/^https:\/\//i.test(url)) return [];
+    if (!fileToken && !/^https:\/\//i.test(url)) return [];
     const image = /\.(png|jpe?g|gif|webp)$/i.test(title);
-    return [{ url, title, fileSize: Number.isFinite(size) ? size : 0, type: image ? "image" : "file" }];
+    return [{ url, fileToken, title, fileSize: Number.isFinite(size) ? size : 0, type: image ? "image" : "file" }];
   });
 }
 
@@ -242,7 +243,7 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   if (!match || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của dòng Base sau khi chờ AnyCross.`);
   let updatedForm = instance.form;
   for (const file of files) {
-    const fileCode = await client.uploadApprovalFile(file.title, file.url);
+    const fileCode = await client.uploadApprovalFile(file.title, file.url, file.fileToken);
     // The task API accepts the approval form payload on approval. Node form permissions
     // determine whether this attachment field is editable by the assigned approver.
     updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode);
