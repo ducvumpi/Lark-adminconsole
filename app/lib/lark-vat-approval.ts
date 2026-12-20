@@ -58,6 +58,15 @@ function formField(form: string, fieldName: string): string {
   return visit(values);
 }
 
+function approvalRequestNoCandidates(form: string, serialNumber: string): string[] {
+  const configuredField = (process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.").trim();
+  return [...new Set([
+    formField(form, configuredField),
+    serialNumber.trim(),
+    formField(form, "Key"),
+  ].filter(Boolean))];
+}
+
 function formFieldNames(form: string): string[] {
   let values: unknown;
   try { values = JSON.parse(form); } catch { return []; }
@@ -89,6 +98,30 @@ function attachments(value: unknown): ApprovalAttachment[] {
     const image = /\.(png|jpe?g|gif|webp)$/i.test(title);
     return [{ url, title, fileSize: Number.isFinite(size) ? size : 0, type: image ? "image" : "file" }];
   });
+}
+
+async function findVatBaseMatch(
+  client: LarkBaseClient,
+  requestNos: string[],
+  requestField: string,
+  fileField: string,
+): Promise<{ requestNo: string; recordId: string; files: ApprovalAttachment[] } | null> {
+  let match: { requestNo: string; recordId: string; files: ApprovalAttachment[] } | null = null;
+  for (const requestNo of requestNos) {
+    const result = await client.searchRecords({
+      conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
+      pageSize: 5,
+      fieldNames: [requestField, fileField],
+    });
+    if (result.items.length > 1) throw new Error("Có nhiều hơn một dòng Base khớp mã phiếu Approval.");
+    const record = result.items[0];
+    if (!record) continue;
+    if (match && match.recordId !== record.record_id) {
+      throw new Error("Nhiều mã trong phiếu Approval khớp các dòng Base khác nhau.");
+    }
+    match = { requestNo, recordId: record.record_id, files: attachments(record.fields[fileField]) };
+  }
+  return match;
 }
 
 function formWithApprovalAttachment(form: string, fieldName: string, fileCode: string): string {
@@ -142,20 +175,14 @@ export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent)
   if (!task || task.node_name !== nodeName || task.status !== "PENDING") return { status: "ignored" };
   if (task.user_id !== botUserId) throw new Error("Approval task is not assigned to the configured bot account.");
 
-  const approvalRequestField = process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.";
-  const requestNo = formField(instance.form, approvalRequestField);
-  if (!requestNo) return { status: "waiting", reason: "request_no_missing", availableFields: formFieldNames(instance.form) };
+  const requestNos = approvalRequestNoCandidates(instance.form, instance.serial_number || "");
+  if (!requestNos.length) return { status: "waiting", reason: "request_no_missing", availableFields: formFieldNames(instance.form) };
 
   const requestField = (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim();
   const fileField = (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim();
-  const result = await client.searchRecords({
-    conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
-    pageSize: 5,
-    fieldNames: [requestField, fileField],
-  });
-  if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
-  if (!result.items.length) return { status: "waiting", reason: "base_record_missing" };
-  if (!attachments(result.items[0].fields[fileField]).length) return { status: "waiting", reason: "vat_file_missing" };
+  const match = await findVatBaseMatch(client, requestNos, requestField, fileField);
+  if (!match) return { status: "waiting", reason: "base_record_missing" };
+  if (!match.files.length) return { status: "waiting", reason: "vat_file_missing" };
   return { status: "ready" };
 }
 
@@ -186,28 +213,18 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   if (task.user_id !== botUserId) throw new Error("Approval task is not assigned to the configured bot account.");
   if (!task.user_id) throw new Error("Approval task chưa trả về user_id của tài khoản A2.");
 
-  const requestNo = formField(instance.form, process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.");
-  if (!requestNo) throw new Error("Phiếu Approval không có giá trị Request No.");
-  let result = await client.searchRecords({
-    conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
-    pageSize: 5,
-    fieldNames: [requestField, fileField],
-  });
-  if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
-  let files = result.items.length ? attachments(result.items[0].fields[fileField]) : [];
-  // AnyCross creates the VAT file after the approval instance. Give its Base write
-  // a short window to finish before leaving the task pending with no attachment.
+  const requestNos = approvalRequestNoCandidates(instance.form, instance.serial_number || "");
+  if (!requestNos.length) throw new Error("Approval instance chưa có mã phiếu để đối chiếu Base.");
+  let match = await findVatBaseMatch(client, requestNos, requestField, fileField);
+  let files = match?.files ?? [];
+  // The webhook readiness check normally confirms both the Base row and VAT file.
+  // Keep a short safety window in case AnyCross updates the row between the check and this lookup.
   for (let attempt = 0; !files.length && attempt < 6; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 5000));
-    result = await client.searchRecords({
-      conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
-      pageSize: 5,
-      fieldNames: [requestField, fileField],
-    });
-    if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
-    files = result.items.length ? attachments(result.items[0].fields[fileField]) : [];
+    match = await findVatBaseMatch(client, requestNos, requestField, fileField);
+    files = match?.files ?? [];
   }
-  if (!result.items.length || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của request no. ${requestNo} sau khi chờ AnyCross.`);
+  if (!match || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của dòng Base sau khi chờ AnyCross.`);
   let updatedForm = instance.form;
   for (const file of files) {
     const fileCode = await client.uploadApprovalFile(file.title, file.url);
@@ -215,6 +232,6 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     // determine whether this attachment field is editable by the assigned approver.
     updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode);
   }
-  await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: `VAT file attached for request no. ${requestNo}.` });
+  await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: `VAT file attached for request no. ${match.requestNo}.` });
   return "approved";
 }
