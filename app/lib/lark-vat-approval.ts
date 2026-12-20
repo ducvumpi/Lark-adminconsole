@@ -137,11 +137,22 @@ function formWithApprovalAttachment(form: string, fieldName: string, fileCode: s
   try { values = JSON.parse(form); } catch { throw new Error("Approval form is not valid JSON."); }
   if (!Array.isArray(values)) throw new Error("Approval form is not a control list.");
   const target = fieldKey(fieldName);
-  const matches = values.filter((entry) => {
-    if (!entry || typeof entry !== "object") return false;
-    const item = entry as Record<string, unknown>;
-    return fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName) === target;
-  });
+  const matches: Record<string, unknown>[] = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    const name = fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+    if (name === target) {
+      matches.push(item);
+      return;
+    }
+    Object.values(item).forEach(visit);
+  };
+  visit(values);
   if (matches.length !== 1) throw new Error(`Expected one Approval attachment field named ${fieldName}, found ${matches.length}.`);
 
   const field = matches[0] as Record<string, unknown>;
