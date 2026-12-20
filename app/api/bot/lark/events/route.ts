@@ -34,7 +34,10 @@ export async function POST(request: Request) {
     console.info("Lark bot: URL verified");
     return Response.json({ challenge: payload.challenge });
   }
-  const eventType = payload.header?.event_type;
+  // Approval task events use Lark's legacy event_callback envelope:
+  // { type: "event_callback", event: { type: "approval_task", ... }, uuid, token }.
+  // Other events use the v2 header.event_type envelope.
+  const eventType = payload.header?.event_type ?? payload.event?.type;
   const isApprovalTaskEvent = ["approval.task.status_changed_v4", "approval.task", "approval_task"].includes(eventType);
   if (eventType !== "im.message.receive_v1" && !isApprovalTaskEvent) {
     console.info("Lark bot: ignored", { reason: "unsupported_event_type", eventType });
@@ -46,12 +49,17 @@ export async function POST(request: Request) {
     return Response.json({ error: "Bot credentials not configured" }, { status: 503 });
   }
   // Bot identity is pinned to server credentials, independent of import settings.
-  if (payload.header?.app_id !== botConfig.appId) {
-    console.warn("Lark bot: ignored", { reason: "app_id_mismatch", receivedAppId: payload.header?.app_id, configuredAppId: botConfig.appId });
+  const receivedAppId = payload.header?.app_id ?? payload.event?.app_id;
+  if (receivedAppId !== botConfig.appId) {
+    console.warn("Lark bot: ignored", { reason: "app_id_mismatch", receivedAppId, configuredAppId: botConfig.appId });
     return Response.json({});
   }
   if (isApprovalTaskEvent) {
-    const approvalEventId = typeof payload.header?.event_id === "string" ? payload.header.event_id : "";
+    const approvalEventId = typeof payload.header?.event_id === "string"
+      ? payload.header.event_id
+      : typeof payload.uuid === "string"
+        ? payload.uuid
+        : "";
     if (approvalEventId) {
       for (const [key, expiry] of seenApprovalEvents) if (expiry < Date.now()) seenApprovalEvents.delete(key);
       if (seenApprovalEvents.has(approvalEventId)) return Response.json({});
