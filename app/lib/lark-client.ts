@@ -344,6 +344,52 @@ export class LarkBaseClient {
     if (res.data.code !== 0) throw new LarkApiError(`ThÃªm file vÃ o phiáº¿u Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
   }
 
+  async uploadApprovalFile(fileName: string, fileUrl: string): Promise<string> {
+    const source = new URL(fileUrl);
+    if (source.protocol !== "https:") throw new Error("VAT file URL must use HTTPS.");
+    const fileResponse = await fetch(source, { signal: AbortSignal.timeout(20000) });
+    if (!fileResponse.ok) throw new Error(`VAT file download failed (${fileResponse.status}).`);
+    const bytes = await fileResponse.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength > 50 * 1024 * 1024) throw new Error("VAT file must be between 1 byte and 50 MB.");
+
+    const headers = await this.authHeader();
+    const formData = new FormData();
+    formData.set("name", fileName);
+    formData.set("type", "attachment");
+    formData.set("content", new Blob([bytes], { type: fileResponse.headers.get("content-type") || "application/octet-stream" }), fileName);
+    const response = await fetch(`${this.config.apiBaseUrl.replace(/\/+$/, "")}/approval/openapi/v2/file/upload`, {
+      method: "POST",
+      headers,
+      body: formData,
+      signal: AbortSignal.timeout(25000),
+    });
+    const result = await response.json();
+    if (!response.ok || result.code !== 0 || typeof result.data?.code !== "string") {
+      throw new LarkApiError(`Approval file upload failed (${result.code ?? response.status}): ${result.msg ?? response.statusText}`, result.code);
+    }
+    return result.data.code;
+  }
+
+  async approveApprovalTask(input: {
+    approvalCode: string;
+    instanceCode: string;
+    taskId: string;
+    userId: string;
+    form: string;
+    comment: string;
+  }): Promise<void> {
+    const headers = await this.authHeader();
+    const res = await this.http.post("/approval/v4/tasks/approve", {
+      approval_code: input.approvalCode,
+      instance_code: input.instanceCode,
+      task_id: input.taskId,
+      user_id: input.userId,
+      comment: input.comment,
+      form: input.form,
+    }, { headers, params: { user_id_type: "user_id" } });
+    if (res.data.code !== 0) throw new LarkApiError(`Bot khÃ´ng duyá»‡t Ä‘Æ°á»£c Approval task (code ${res.data.code}): ${res.data.msg}`, res.data.code);
+  }
+
   async listRecords(options?: {
     filter?: string;
     pageSize?: number;

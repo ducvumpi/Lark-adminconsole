@@ -63,7 +63,33 @@ function attachments(value: unknown): ApprovalAttachment[] {
   });
 }
 
-export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent): Promise<"attached" | "ignored"> {
+function formWithApprovalAttachment(form: string, fieldName: string, fileCode: string): string {
+  let values: unknown;
+  try { values = JSON.parse(form); } catch { throw new Error("Approval form is not valid JSON."); }
+  if (!Array.isArray(values)) throw new Error("Approval form is not a control list.");
+  const target = fieldName.normalize("NFC").trim().toLocaleLowerCase("vi");
+  const matches = values.filter((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const item = entry as Record<string, unknown>;
+    return text(item.name ?? item.label ?? item.title ?? item.field_name)
+      .normalize("NFC").trim().toLocaleLowerCase("vi") === target;
+  });
+  if (matches.length !== 1) throw new Error(`Expected one Approval attachment field named ${fieldName}, found ${matches.length}.`);
+
+  const field = matches[0] as Record<string, unknown>;
+  if (typeof field.id !== "string" || !["attachmentV2", "attachment"].includes(String(field.type))) {
+    throw new Error(`Approval field ${fieldName} is not a writable attachment control.`);
+  }
+  const current = Array.isArray(field.value) ? field.value.flatMap((item) => {
+    if (typeof item === "string") return [item];
+    if (item && typeof item === "object" && typeof (item as Record<string, unknown>).code === "string") return [(item as Record<string, string>).code];
+    return [];
+  }) : [];
+  field.value = [...new Set([...current, fileCode])];
+  return JSON.stringify(values);
+}
+
+export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent): Promise<"approved" | "ignored"> {
   const event = rawEvent.object && typeof rawEvent.object === "object" ? rawEvent.object : rawEvent;
   const approvalCode = (process.env.LARK_VAT_APPROVAL_CODE || DEFAULT_APPROVAL_CODE).trim();
   const instanceCode = typeof event.instance_code === "string" ? event.instance_code : "";
@@ -76,6 +102,8 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   const fileField = (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim();
   const nodeName = (process.env.LARK_VAT_NODE_NAME || "Hệ thống xuất file").trim();
   const baseUrl = (process.env.LARK_VAT_BASE_URL || DEFAULT_BASE_URL).trim();
+  const botUserId = (process.env.LARK_VAT_BOT_USER_ID || "cad21g5a").trim();
+  const approvalAttachmentField = (process.env.LARK_VAT_APPROVAL_ATTACHMENT_FIELD || "File đính kèm").trim();
   const botConfig = getBotConfig();
   const client = new LarkBaseClient({
     config: { ...botConfig, baseAppToken: baseToken, tableId },
@@ -85,6 +113,7 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   const instance = await client.getApprovalInstance(instanceCode);
   const task = instance.task_list?.find(item => (item.id ?? item.task_id) === taskId);
   if (!task || task.node_name !== nodeName || task.status !== "PENDING") return "ignored";
+  if (task.user_id !== botUserId) throw new Error("Approval task is not assigned to the configured bot account.");
   if (!task.user_id) throw new Error("Approval task chưa trả về user_id của tài khoản A2.");
 
   const requestNo = formField(instance.form, process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.");
@@ -99,12 +128,13 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   }
   const files = attachments(result.items[0].fields[fileField]);
   if (!files.length) throw new Error(`Bản ghi request no. ${requestNo} chưa có file HTTPS trong cột ${fileField}.`);
-
-  const marker = `[VAT Base] request no. ${requestNo}`;
-  const comments = await client.listApprovalComments(instanceCode, task.user_id);
-  if (comments.some(content => content.includes(marker))) return "ignored";
-  const recordUrl = new URL(baseUrl);
-  recordUrl.searchParams.set("record", result.items[0].record_id);
-  await client.createApprovalComment(instanceCode, task.user_id, `${marker}\nFile VAT lấy từ Base: ${recordUrl.toString()}`, files);
-  return "attached";
+  let updatedForm = instance.form;
+  for (const file of files) {
+    const fileCode = await client.uploadApprovalFile(file.title, file.url);
+    // The task API accepts the approval form payload on approval. Node form permissions
+    // determine whether this attachment field is editable by the assigned approver.
+    updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode);
+  }
+  await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: `VAT file attached for request no. ${requestNo}.` });
+  return "approved";
 }
