@@ -49,11 +49,27 @@ export function normalizeBotText(text: string, mentions: unknown): string {
 // Do not log whole Axios errors: they can contain Authorization/App Secret.
 export function larkErrorCodes(error: unknown) {
   if (!error || typeof error !== "object") return {};
-  const candidate = error as { apiCode?: unknown; code?: unknown; reason?: unknown; response?: { status?: unknown; data?: { code?: unknown } } };
+  const candidate = error as {
+    apiCode?: unknown;
+    code?: unknown;
+    reason?: unknown;
+    config?: { url?: unknown };
+    response?: {
+      status?: unknown;
+      data?: { code?: unknown; msg?: unknown; message?: unknown };
+      headers?: Record<string, unknown>;
+    };
+  };
   const apiCode = candidate.apiCode ?? candidate.response?.data?.code;
+  const apiMessage = candidate.response?.data?.msg ?? candidate.response?.data?.message;
+  const requestId = candidate.response?.headers?.["x-tt-logid"] ?? candidate.response?.headers?.["x-request-id"];
+  const apiPath = typeof candidate.config?.url === "string" ? candidate.config.url.split("?")[0].slice(0, 200) : undefined;
   return {
     ...(typeof apiCode === "number" ? { apiCode } : {}),
     ...(typeof candidate.response?.status === "number" ? { httpStatus: candidate.response.status } : {}),
+    ...(typeof apiMessage === "string" ? { apiMessage: apiMessage.slice(0, 300) } : {}),
+    ...(typeof requestId === "string" ? { requestId: requestId.slice(0, 100) } : {}),
+    ...(apiPath ? { apiPath } : {}),
     ...(["app_credentials_missing", "base_table_missing"].includes(String(candidate.reason)) ? { reason: candidate.reason } : {}),
     ...(["ECONNABORTED", "ETIMEDOUT", "ERR_CANCELED", "ENOTFOUND", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "EACCES", "EPERM", "ERR_NETWORK", "ERR_INVALID_URL"].includes(String(candidate.code)) ? { networkCode: candidate.code } : {}),
   };
