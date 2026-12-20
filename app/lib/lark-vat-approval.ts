@@ -1,8 +1,10 @@
-import { LarkBaseClient, type ApprovalAttachment, type LarkField } from "@/app/lib/lark-client";
+import { LarkBaseClient, type ApprovalAttachment } from "@/app/lib/lark-client";
 import { getBotConfig } from "@/app/lib/lark-bot-config";
 
 const DEFAULT_APPROVAL_CODE = "B7AB0E71-6E4D-4DF8-A9A2-1207A9068881";
-const DEFAULT_BASE_URL = "https://dsg5jw3iwn98.sg.larksuite.com/base/KlNib1aTDaVGsOs7q2xltAojguf?table=tblgjUMxlHPVAqzc";
+const VAT_REQUEST_FIELD = "Request No.";
+const VAT_FILE_FIELD = "File xuất VAT";
+let readinessClient: LarkBaseClient | undefined;
 
 type ApprovalTaskEvent = {
   approval_code?: unknown;
@@ -29,23 +31,6 @@ function fieldKey(value: unknown): string {
     .replace(/\p{Diacritic}/gu, "")
     .toLocaleLowerCase("vi")
     .replace(/[^\p{L}\p{N}]+/gu, "");
-}
-
-function resolveBaseField(fields: LarkField[], configuredName: string): string {
-  const key = fieldKey(configuredName);
-  const matches = fields.filter(field => fieldKey(field.field_name) === key);
-  if (matches.length === 1) return matches[0].field_name;
-  if (matches.length > 1) throw new Error(`Base có nhiều cột trùng tên chuẩn hóa với "${configuredName}".`);
-  const available = fields.map(field => field.field_name).slice(0, 40).join(", ");
-  throw new Error(`Không tìm thấy cột Base "${configuredName}". Các cột hiện có: ${available}`);
-}
-
-async function resolveVatBaseFields(client: LarkBaseClient): Promise<{ requestField: string; fileField: string }> {
-  const fields = await client.listFields();
-  return {
-    requestField: resolveBaseField(fields, (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim()),
-    fileField: resolveBaseField(fields, (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim()),
-  };
 }
 
 function fieldValue(fields: Record<string, unknown>, fieldName: string): unknown {
@@ -176,6 +161,21 @@ export type VatApprovalReadiness =
   | { status: "waiting"; reason: "request_no_missing" | "base_record_missing" | "vat_file_missing"; availableFields?: string[] }
   | { status: "ready" };
 
+function getReadinessClient(): LarkBaseClient {
+  if (!readinessClient) {
+    const botConfig = getBotConfig();
+    readinessClient = new LarkBaseClient({
+      config: {
+        ...botConfig,
+        baseAppToken: (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim(),
+        tableId: (process.env.LARK_VAT_TABLE_ID || "tblQFqS1jLuImRa2").trim(),
+      },
+      timeoutMs: 2500,
+    });
+  }
+  return readinessClient;
+}
+
 /** Quick readiness check used by the webhook. "waiting" must remain unacknowledged
  * so Lark redelivers after the Approval-to-Base/AnyCross sync has had time to finish. */
 export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent): Promise<VatApprovalReadiness> {
@@ -185,11 +185,7 @@ export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent)
   const taskId = typeof event.task_id === "string" ? event.task_id : "";
   if (event.approval_code !== approvalCode || !instanceCode || !taskId || event.status !== "PENDING") return { status: "ignored" };
 
-  const botConfig = getBotConfig();
-  const client = new LarkBaseClient({
-    config: { ...botConfig, baseAppToken: (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim(), tableId: (process.env.LARK_VAT_TABLE_ID || "tblgjUMxlHPVAqzc").trim() },
-    signal: AbortSignal.timeout(2500),
-  });
+  const client = getReadinessClient();
   const instance = await client.getApprovalInstance(instanceCode);
   const task = instance.task_list?.find(item => (item.id ?? item.task_id) === taskId);
   const nodeName = (process.env.LARK_VAT_NODE_NAME || "Hệ thống xuất file").trim();
@@ -200,8 +196,7 @@ export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent)
   const requestNos = approvalRequestNoCandidates(instance.form, instance.serial_number || "");
   if (!requestNos.length) return { status: "waiting", reason: "request_no_missing", availableFields: formFieldNames(instance.form) };
 
-  const { requestField, fileField } = await resolveVatBaseFields(client);
-  const match = await findVatBaseMatch(client, requestNos, requestField, fileField);
+  const match = await findVatBaseMatch(client, requestNos, VAT_REQUEST_FIELD, VAT_FILE_FIELD);
   if (!match) return { status: "waiting", reason: "base_record_missing" };
   if (!match.files.length) return { status: "waiting", reason: "vat_file_missing" };
   return { status: "ready" };
@@ -215,9 +210,8 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   if (event.approval_code !== approvalCode || !instanceCode || !taskId || event.status !== "PENDING") return "ignored";
 
   const baseToken = (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim();
-  const tableId = (process.env.LARK_VAT_TABLE_ID || "tblgjUMxlHPVAqzc").trim();
+  const tableId = (process.env.LARK_VAT_TABLE_ID || "tblQFqS1jLuImRa2").trim();
   const nodeName = (process.env.LARK_VAT_NODE_NAME || "Hệ thống xuất file").trim();
-  const baseUrl = (process.env.LARK_VAT_BASE_URL || DEFAULT_BASE_URL).trim();
   const botUserId = (process.env.LARK_VAT_BOT_USER_ID || "cad21g5a").trim();
   const approvalAttachmentField = (process.env.LARK_VAT_APPROVAL_ATTACHMENT_FIELD || "File đính kèm").trim();
   const botConfig = getBotConfig();
@@ -225,7 +219,8 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     config: { ...botConfig, baseAppToken: baseToken, tableId },
     signal: AbortSignal.timeout(45000),
   });
-  const { requestField, fileField } = await resolveVatBaseFields(client);
+  const requestField = VAT_REQUEST_FIELD;
+  const fileField = VAT_FILE_FIELD;
 
   const instance = await client.getApprovalInstance(instanceCode);
   const task = instance.task_list?.find(item => (item.id ?? item.task_id) === taskId);

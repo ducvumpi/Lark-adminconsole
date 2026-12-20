@@ -152,13 +152,14 @@ export class LarkBaseClient {
   private tokenExpiry = 0;
   private readonly config: LarkConfig;
 
-  constructor(options?: { signal?: AbortSignal; config?: LarkConfig }) {
+  constructor(options?: { signal?: AbortSignal; timeoutMs?: number; config?: LarkConfig }) {
     this.config = { ...(options?.config ?? getConfig()) };
     const { apiBaseUrl } = this.config;
     this.http = axios.create({
       baseURL: apiBaseUrl,
       headers: { "Content-Type": "application/json" },
-      ...(options?.signal ? { signal: options.signal, timeout: 12000 } : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.signal || options?.timeoutMs ? { timeout: options?.timeoutMs ?? 12000 } : {}),
     });
   }
 

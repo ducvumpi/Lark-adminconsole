@@ -65,6 +65,7 @@ export async function POST(request: Request) {
       if (seenApprovalEvents.has(approvalEventId)) return Response.json({});
     }
     let readiness;
+    const readinessStartedAt = Date.now();
     try {
       readiness = await checkVatApprovalTaskReadiness(payload.event ?? {});
     } catch (error) {
@@ -74,6 +75,14 @@ export async function POST(request: Request) {
         eventId: approvalEventId || undefined,
       });
       return Response.json({ error: "Approval VAT source data is not ready." }, { status: 503 });
+    }
+    const readinessDurationMs = Date.now() - readinessStartedAt;
+    if (readinessDurationMs > 2500) {
+      console.info("Lark approval VAT: readiness check exceeded callback budget; requesting event retry", {
+        readinessDurationMs,
+        eventId: approvalEventId || undefined,
+      });
+      return Response.json({ error: "Approval VAT readiness check timed out." }, { status: 503 });
     }
     if (readiness.status === "ignored") return Response.json({});
     if (readiness.status === "waiting") {
