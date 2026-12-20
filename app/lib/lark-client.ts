@@ -352,7 +352,7 @@ export class LarkBaseClient {
       const headers = await this.authHeader();
       const { apiBaseUrl } = this.config;
       fileResponse = await fetch(
-        `${apiBaseUrl.replace(/\/+$/, "")}/drive/v1/medias/${encodeURIComponent(fileToken)}/download`,
+        `${apiBaseUrl.replace(/\/+$/, "")}/drive/v1/files/${encodeURIComponent(fileToken)}/download`,
         { headers, signal: AbortSignal.timeout(20000) },
       );
     } else {
