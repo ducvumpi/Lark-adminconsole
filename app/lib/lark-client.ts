@@ -346,13 +346,31 @@ export class LarkBaseClient {
     if (res.data.code !== 0) throw new LarkApiError(`ThÃªm file vÃ o phiáº¿u Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
   }
 
-  async uploadApprovalFile(fileName: string, fileUrl: string, fileToken?: string): Promise<string> {
+  async uploadApprovalFile(
+    fileName: string,
+    fileUrl: string,
+    fileToken?: string,
+    bitableContext?: { tableId: string; fieldId: string; recordId: string },
+  ): Promise<string> {
     let fileResponse: Response;
     if (fileToken) {
       const headers = await this.authHeader();
       const { apiBaseUrl } = this.config;
+      const params = new URLSearchParams();
+      if (bitableContext) {
+        params.set("extra", JSON.stringify({
+          bitablePerm: {
+            tableId: bitableContext.tableId,
+            attachments: {
+              [bitableContext.fieldId]: {
+                [bitableContext.recordId]: [fileToken],
+              },
+            },
+          },
+        }));
+      }
       fileResponse = await fetch(
-        `${apiBaseUrl.replace(/\/+$/, "")}/drive/v1/files/${encodeURIComponent(fileToken)}/download`,
+        `${apiBaseUrl.replace(/\/+$/, "")}/drive/v1/medias/${encodeURIComponent(fileToken)}/download${params.size ? `?${params}` : ""}`,
         { headers, signal: AbortSignal.timeout(20000) },
       );
     } else {
@@ -360,7 +378,17 @@ export class LarkBaseClient {
       if (source.protocol !== "https:") throw new Error("VAT file URL must use HTTPS.");
       fileResponse = await fetch(source, { signal: AbortSignal.timeout(20000) });
     }
-    if (!fileResponse.ok) throw new Error(`VAT file download failed (${fileResponse.status}).`);
+    if (!fileResponse.ok) {
+      const body = await fileResponse.text();
+      let apiMessage = fileResponse.statusText;
+      try {
+        const details = JSON.parse(body) as { msg?: unknown; message?: unknown };
+        apiMessage = typeof details.msg === "string" ? details.msg : typeof details.message === "string" ? details.message : apiMessage;
+      } catch {
+        // Download errors may be plain text or HTML; do not log their body.
+      }
+      throw new Error(`VAT file download failed (${fileResponse.status}${apiMessage ? `: ${apiMessage}` : ""}).`);
+    }
     const bytes = await fileResponse.arrayBuffer();
     if (!bytes.byteLength || bytes.byteLength > 50 * 1024 * 1024) throw new Error("VAT file must be between 1 byte and 50 MB.");
 

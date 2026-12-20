@@ -241,9 +241,15 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     files = match?.files ?? [];
   }
   if (!match || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của dòng Base sau khi chờ AnyCross.`);
+  const fileBaseField = (await client.listFields()).find(field => fieldKey(field.field_name) === fieldKey(fileField));
+  if (!fileBaseField) throw new Error(`Không tìm thấy field ID của cột Base ${fileField}.`);
   let updatedForm = instance.form;
   for (const file of files) {
-    const fileCode = await client.uploadApprovalFile(file.title, file.url, file.fileToken);
+    const fileCode = await client.uploadApprovalFile(file.title, file.url, file.fileToken, {
+      tableId,
+      fieldId: fileBaseField.field_id,
+      recordId: match.recordId,
+    });
     // The task API accepts the approval form payload on approval. Node form permissions
     // determine whether this attachment field is editable by the assigned approver.
     updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode);
