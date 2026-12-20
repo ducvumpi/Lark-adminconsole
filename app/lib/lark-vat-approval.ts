@@ -1,4 +1,4 @@
-import { LarkBaseClient, type ApprovalAttachment } from "@/app/lib/lark-client";
+import { LarkBaseClient, type ApprovalAttachment, type LarkField } from "@/app/lib/lark-client";
 import { getBotConfig } from "@/app/lib/lark-bot-config";
 
 const DEFAULT_APPROVAL_CODE = "B7AB0E71-6E4D-4DF8-A9A2-1207A9068881";
@@ -29,6 +29,28 @@ function fieldKey(value: unknown): string {
     .replace(/\p{Diacritic}/gu, "")
     .toLocaleLowerCase("vi")
     .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function resolveBaseField(fields: LarkField[], configuredName: string): string {
+  const key = fieldKey(configuredName);
+  const matches = fields.filter(field => fieldKey(field.field_name) === key);
+  if (matches.length === 1) return matches[0].field_name;
+  if (matches.length > 1) throw new Error(`Base có nhiều cột trùng tên chuẩn hóa với "${configuredName}".`);
+  const available = fields.map(field => field.field_name).slice(0, 40).join(", ");
+  throw new Error(`Không tìm thấy cột Base "${configuredName}". Các cột hiện có: ${available}`);
+}
+
+async function resolveVatBaseFields(client: LarkBaseClient): Promise<{ requestField: string; fileField: string }> {
+  const fields = await client.listFields();
+  return {
+    requestField: resolveBaseField(fields, (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim()),
+    fileField: resolveBaseField(fields, (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim()),
+  };
+}
+
+function fieldValue(fields: Record<string, unknown>, fieldName: string): unknown {
+  if (Object.hasOwn(fields, fieldName)) return fields[fieldName];
+  return Object.entries(fields).find(([name]) => fieldKey(name) === fieldKey(fieldName))?.[1];
 }
 
 function formField(form: string, fieldName: string): string {
@@ -119,7 +141,7 @@ async function findVatBaseMatch(
     if (match && match.recordId !== record.record_id) {
       throw new Error("Nhiều mã trong phiếu Approval khớp các dòng Base khác nhau.");
     }
-    match = { requestNo, recordId: record.record_id, files: attachments(record.fields[fileField]) };
+    match = { requestNo, recordId: record.record_id, files: attachments(fieldValue(record.fields, fileField)) };
   }
   return match;
 }
@@ -178,8 +200,7 @@ export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent)
   const requestNos = approvalRequestNoCandidates(instance.form, instance.serial_number || "");
   if (!requestNos.length) return { status: "waiting", reason: "request_no_missing", availableFields: formFieldNames(instance.form) };
 
-  const requestField = (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim();
-  const fileField = (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim();
+  const { requestField, fileField } = await resolveVatBaseFields(client);
   const match = await findVatBaseMatch(client, requestNos, requestField, fileField);
   if (!match) return { status: "waiting", reason: "base_record_missing" };
   if (!match.files.length) return { status: "waiting", reason: "vat_file_missing" };
@@ -195,8 +216,6 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
 
   const baseToken = (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim();
   const tableId = (process.env.LARK_VAT_TABLE_ID || "tblgjUMxlHPVAqzc").trim();
-  const requestField = (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim();
-  const fileField = (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim();
   const nodeName = (process.env.LARK_VAT_NODE_NAME || "Hệ thống xuất file").trim();
   const baseUrl = (process.env.LARK_VAT_BASE_URL || DEFAULT_BASE_URL).trim();
   const botUserId = (process.env.LARK_VAT_BOT_USER_ID || "cad21g5a").trim();
@@ -206,6 +225,7 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     config: { ...botConfig, baseAppToken: baseToken, tableId },
     signal: AbortSignal.timeout(45000),
   });
+  const { requestField, fileField } = await resolveVatBaseFields(client);
 
   const instance = await client.getApprovalInstance(instanceCode);
   const task = instance.task_list?.find(item => (item.id ?? item.task_id) === taskId);
