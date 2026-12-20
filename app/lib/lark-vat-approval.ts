@@ -118,16 +118,26 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
 
   const requestNo = formField(instance.form, process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.");
   if (!requestNo) throw new Error("Phiếu Approval không có giá trị Request No.");
-  const result = await client.searchRecords({
+  let result = await client.searchRecords({
     conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
     pageSize: 5,
     fieldNames: [requestField, fileField],
   });
-  if (result.items.length !== 1) {
-    throw new Error(result.items.length ? `Có nhiều hơn một dòng Base khớp request no. ${requestNo}.` : `Không tìm thấy request no. ${requestNo} trong Base.`);
+  if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
+  let files = result.items.length ? attachments(result.items[0].fields[fileField]) : [];
+  // AnyCross creates the VAT file after the approval instance. Give its Base write
+  // a short window to finish before leaving the task pending with no attachment.
+  for (let attempt = 0; !files.length && attempt < 6; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    result = await client.searchRecords({
+      conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
+      pageSize: 5,
+      fieldNames: [requestField, fileField],
+    });
+    if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
+    files = result.items.length ? attachments(result.items[0].fields[fileField]) : [];
   }
-  const files = attachments(result.items[0].fields[fileField]);
-  if (!files.length) throw new Error(`Bản ghi request no. ${requestNo} chưa có file HTTPS trong cột ${fileField}.`);
+  if (!result.items.length || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của request no. ${requestNo} sau khi chờ AnyCross.`);
   let updatedForm = instance.form;
   for (const file of files) {
     const fileCode = await client.uploadApprovalFile(file.title, file.url);
