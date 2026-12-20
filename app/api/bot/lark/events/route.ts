@@ -7,7 +7,7 @@ import { createBotTableAccess, formatBotTables } from "@/app/lib/lark-bot-tables
 import { BaseQueryError } from "@/app/lib/lark-ai-query";
 import { answerWithOpenAI } from "@/app/lib/lark-openai";
 import { answerWithOpenRouter } from "@/app/lib/lark-openrouter";
-import { attachVatFileForApprovalTask } from "@/app/lib/lark-vat-approval";
+import { attachVatFileForApprovalTask, checkVatApprovalTaskReadiness } from "@/app/lib/lark-vat-approval";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -63,8 +63,28 @@ export async function POST(request: Request) {
     if (approvalEventId) {
       for (const [key, expiry] of seenApprovalEvents) if (expiry < Date.now()) seenApprovalEvents.delete(key);
       if (seenApprovalEvents.has(approvalEventId)) return Response.json({});
-      seenApprovalEvents.set(approvalEventId, Date.now() + 3600000);
     }
+    let readiness;
+    try {
+      readiness = await checkVatApprovalTaskReadiness(payload.event ?? {});
+    } catch (error) {
+      console.error("Lark approval VAT: readiness check failed; requesting event retry", {
+        ...larkErrorCodes(error),
+        reason: error instanceof Error ? error.message : "unknown",
+        eventId: approvalEventId || undefined,
+      });
+      return Response.json({ error: "Approval VAT source data is not ready." }, { status: 503 });
+    }
+    if (readiness.status === "ignored") return Response.json({});
+    if (readiness.status === "waiting") {
+      console.info("Lark approval VAT: waiting for sync; requesting event retry", {
+        reason: readiness.reason,
+        availableFields: readiness.availableFields,
+        eventId: approvalEventId || undefined,
+      });
+      return Response.json({ error: "Approval VAT source data is not ready." }, { status: 503 });
+    }
+    if (approvalEventId) seenApprovalEvents.set(approvalEventId, Date.now() + 3600000);
     after(async () => {
       try {
         const result = await attachVatFileForApprovalTask(payload.event ?? {});

@@ -23,10 +23,18 @@ function text(value: unknown): string {
   return "";
 }
 
+function fieldKey(value: unknown): string {
+  return text(value)
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase("vi")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
 function formField(form: string, fieldName: string): string {
   let values: unknown;
   try { values = JSON.parse(form); } catch { return ""; }
-  const target = fieldName.normalize("NFC").trim().toLocaleLowerCase("vi");
+  const target = fieldKey(fieldName);
   const visit = (value: unknown): string => {
     if (Array.isArray(value)) {
       for (const child of value) {
@@ -37,9 +45,10 @@ function formField(form: string, fieldName: string): string {
     }
     if (!value || typeof value !== "object") return "";
     const item = value as Record<string, unknown>;
-    const name = text(item.name ?? item.label ?? item.title ?? item.field_name)
-      .normalize("NFC").trim().toLocaleLowerCase("vi");
-    if (name === target) return text(item.value ?? item.text ?? item.option);
+    const name = fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+    if (name === target) {
+      return text(item.value ?? item.text ?? item.option ?? item.current_value ?? item.currentValue);
+    }
     for (const child of Object.values(item)) {
       const found = visit(child);
       if (found) return found;
@@ -47,6 +56,25 @@ function formField(form: string, fieldName: string): string {
     return "";
   };
   return visit(values);
+}
+
+function formFieldNames(form: string): string[] {
+  let values: unknown;
+  try { values = JSON.parse(form); } catch { return []; }
+  const names = new Set<string>();
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    const name = text(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+    if (name) names.add(name);
+    Object.values(item).forEach(visit);
+  };
+  visit(values);
+  return [...names];
 }
 
 function attachments(value: unknown): ApprovalAttachment[] {
@@ -67,12 +95,11 @@ function formWithApprovalAttachment(form: string, fieldName: string, fileCode: s
   let values: unknown;
   try { values = JSON.parse(form); } catch { throw new Error("Approval form is not valid JSON."); }
   if (!Array.isArray(values)) throw new Error("Approval form is not a control list.");
-  const target = fieldName.normalize("NFC").trim().toLocaleLowerCase("vi");
+  const target = fieldKey(fieldName);
   const matches = values.filter((entry) => {
     if (!entry || typeof entry !== "object") return false;
     const item = entry as Record<string, unknown>;
-    return text(item.name ?? item.label ?? item.title ?? item.field_name)
-      .normalize("NFC").trim().toLocaleLowerCase("vi") === target;
+    return fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName) === target;
   });
   if (matches.length !== 1) throw new Error(`Expected one Approval attachment field named ${fieldName}, found ${matches.length}.`);
 
@@ -87,6 +114,49 @@ function formWithApprovalAttachment(form: string, fieldName: string, fileCode: s
   }) : [];
   field.value = [...new Set([...current, fileCode])];
   return JSON.stringify(values);
+}
+
+export type VatApprovalReadiness =
+  | { status: "ignored" }
+  | { status: "waiting"; reason: "request_no_missing" | "base_record_missing" | "vat_file_missing"; availableFields?: string[] }
+  | { status: "ready" };
+
+/** Quick readiness check used by the webhook. "waiting" must remain unacknowledged
+ * so Lark redelivers after the Approval-to-Base/AnyCross sync has had time to finish. */
+export async function checkVatApprovalTaskReadiness(rawEvent: ApprovalTaskEvent): Promise<VatApprovalReadiness> {
+  const event = rawEvent.object && typeof rawEvent.object === "object" ? rawEvent.object : rawEvent;
+  const approvalCode = (process.env.LARK_VAT_APPROVAL_CODE || DEFAULT_APPROVAL_CODE).trim();
+  const instanceCode = typeof event.instance_code === "string" ? event.instance_code : "";
+  const taskId = typeof event.task_id === "string" ? event.task_id : "";
+  if (event.approval_code !== approvalCode || !instanceCode || !taskId || event.status !== "PENDING") return { status: "ignored" };
+
+  const botConfig = getBotConfig();
+  const client = new LarkBaseClient({
+    config: { ...botConfig, baseAppToken: (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim(), tableId: (process.env.LARK_VAT_TABLE_ID || "tblgjUMxlHPVAqzc").trim() },
+    signal: AbortSignal.timeout(2500),
+  });
+  const instance = await client.getApprovalInstance(instanceCode);
+  const task = instance.task_list?.find(item => (item.id ?? item.task_id) === taskId);
+  const nodeName = (process.env.LARK_VAT_NODE_NAME || "Hệ thống xuất file").trim();
+  const botUserId = (process.env.LARK_VAT_BOT_USER_ID || "cad21g5a").trim();
+  if (!task || task.node_name !== nodeName || task.status !== "PENDING") return { status: "ignored" };
+  if (task.user_id !== botUserId) throw new Error("Approval task is not assigned to the configured bot account.");
+
+  const approvalRequestField = process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.";
+  const requestNo = formField(instance.form, approvalRequestField);
+  if (!requestNo) return { status: "waiting", reason: "request_no_missing", availableFields: formFieldNames(instance.form) };
+
+  const requestField = (process.env.LARK_VAT_REQUEST_FIELD || "request no.").trim();
+  const fileField = (process.env.LARK_VAT_FILE_FIELD || "file xuất VAT").trim();
+  const result = await client.searchRecords({
+    conditions: [{ field_name: requestField, operator: "is", value: [requestNo] }],
+    pageSize: 5,
+    fieldNames: [requestField, fileField],
+  });
+  if (result.items.length > 1) throw new Error(`Có nhiều hơn một dòng Base khớp request no. ${requestNo}.`);
+  if (!result.items.length) return { status: "waiting", reason: "base_record_missing" };
+  if (!attachments(result.items[0].fields[fileField]).length) return { status: "waiting", reason: "vat_file_missing" };
+  return { status: "ready" };
 }
 
 export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent): Promise<"approved" | "ignored"> {
