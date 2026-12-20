@@ -7,7 +7,8 @@ import fs from "fs/promises";
 import path from "path";
 import { SESSION_COOKIE, getExpectedSessionValue } from "./auth";
 import { getBudgetCodeForBudgetItem, getRootOnlyImportCode } from "./budget-codes";
-import { getLarkClient, LarkField, LarkRecord } from "./lark-client";
+import { getLarkClient, LarkBaseClient, LarkField, LarkRecord } from "./lark-client";
+import { getBotConfig } from "./lark-bot-config";
 import {
   getConfig,
   isConfigComplete,
@@ -138,6 +139,25 @@ export async function lookupApprovalInstanceAction(
 
 
 
+
+export async function subscribeVatApprovalEventsAction(): Promise<ActionResult> {
+  const cookieStore = await cookies();
+  if (cookieStore.get(SESSION_COOKIE)?.value !== getExpectedSessionValue()) {
+    return { success: false, message: "Phiên đăng nhập không hợp lệ." };
+  }
+
+  const approvalCode = (process.env.LARK_VAT_APPROVAL_CODE || "B7AB0E71-6E4D-4DF8-A9A2-1207A9068881").trim();
+  try {
+    const client = new LarkBaseClient({ config: getBotConfig(), signal: AbortSignal.timeout(15000) });
+    await client.subscribeApprovalEvents(approvalCode);
+    return { success: true };
+  } catch (error) {
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : "Không đăng ký được sự kiện Approval.",
+    };
+  }
+}
 
 export async function getSettingsAction(): Promise<(LarkConfig & { complete: boolean }) & { profiles: LarkBaseProfile[]; activeBaseId?: string; activeTableId?: string; }> {
   const cfg = getConfig();

@@ -391,6 +391,18 @@ export class LarkBaseClient {
     if (res.data.code !== 0) throw new LarkApiError(`Bot khÃ´ng duyá»‡t Ä‘Æ°á»£c Approval task (code ${res.data.code}): ${res.data.msg}`, res.data.code);
   }
 
+  async subscribeApprovalEvents(approvalCode: string): Promise<void> {
+    const headers = await this.authHeader();
+    const res = await this.http.post(
+      `/approval/v4/approvals/${encodeURIComponent(approvalCode)}/subscribe`,
+      {},
+      { headers },
+    );
+    if (res.data.code !== 0) {
+      throw new LarkApiError(`Lark approval event subscription failed (${res.data.code}): ${res.data.msg}`, res.data.code);
+    }
+  }
+
   async listRecords(options?: {
     filter?: string;
     pageSize?: number;

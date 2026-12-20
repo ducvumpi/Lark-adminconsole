@@ -7,6 +7,7 @@ import {
   deleteTableProfileAction,
   saveBaseSettingsAction,
   saveTableSettingsAction,
+  subscribeVatApprovalEventsAction,
   switchBaseAction,
   switchTableAction,
 } from "@/app/lib/action";
@@ -111,6 +112,16 @@ export default function SettingsForm({
     router.refresh();
   }
 
+  async function handleSubscribeVatApprovalEvents() {
+    setMessage(null);
+    const result = await subscribeVatApprovalEventsAction();
+    if (!result.success) {
+      setMessage({ type: "error", text: result.message });
+      return;
+    }
+    setMessage({ type: "success", text: "Đã bật đăng ký sự kiện cho quy trình Approval VAT." });
+  }
+
   function handleAddTable() {
     setTableDraftMode(true);
     setActiveTableId("");
@@ -136,6 +147,21 @@ export default function SettingsForm({
   return (
     <div className="space-y-6">
       {message && <div className={`alert alert-${message.type}`}>{message.text}</div>}
+
+      <div className="card">
+        <h3>Webhook Approval VAT</h3>
+        <p className="muted" style={{ marginBottom: 12 }}>
+          Đăng ký app nhận sự kiện task cho approval code VAT đang cấu hình. Thao tác này cần chạy một lần.
+        </p>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={isPending}
+          onClick={() => startTransition(() => handleSubscribeVatApprovalEvents())}
+        >
+          {isPending ? "Đang đăng ký..." : "Đăng ký sự kiện Approval VAT"}
+        </button>
+      </div>
 
       {/* ── Chọn Base ─────────────────────────────────────────────────── */}
       <div className="card">
