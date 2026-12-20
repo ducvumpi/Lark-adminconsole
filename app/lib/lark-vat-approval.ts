@@ -132,27 +132,40 @@ async function findVatBaseMatch(
   return match;
 }
 
-function formWithApprovalAttachment(form: string, fieldName: string, fileCode: string): string {
+function formWithApprovalAttachment(form: string, fieldName: string, fileCode: string, definitionForm?: string): string {
   let values: unknown;
   try { values = JSON.parse(form); } catch { throw new Error("Approval form is not valid JSON."); }
   if (!Array.isArray(values)) throw new Error("Approval form is not a control list.");
   const target = fieldKey(fieldName);
-  const matches: Record<string, unknown>[] = [];
-  const visit = (value: unknown) => {
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    const item = value as Record<string, unknown>;
-    const name = fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
-    if (name === target) {
-      matches.push(item);
-      return;
-    }
-    Object.values(item).forEach(visit);
+  const findControls = (root: unknown): Record<string, unknown>[] => {
+    const found: Record<string, unknown>[] = [];
+    const visit = (value: unknown) => {
+      if (Array.isArray(value)) {
+        value.forEach(visit);
+        return;
+      }
+      if (!value || typeof value !== "object") return;
+      const item = value as Record<string, unknown>;
+      const name = fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+      if (name === target) {
+        found.push(item);
+        return;
+      }
+      Object.values(item).forEach(visit);
+    };
+    visit(root);
+    return found;
   };
-  visit(values);
+  let matches = findControls(values);
+  if (matches.length === 0 && definitionForm) {
+    let definitionValues: unknown;
+    try { definitionValues = JSON.parse(definitionForm); } catch { throw new Error("Approval definition form is not valid JSON."); }
+    const definitionMatches = findControls(definitionValues);
+    if (definitionMatches.length === 1) {
+      values.push(JSON.parse(JSON.stringify(definitionMatches[0])) as Record<string, unknown>);
+      matches = findControls(values);
+    }
+  }
   if (matches.length !== 1) throw new Error(`Expected one Approval attachment field named ${fieldName}, found ${matches.length}.`);
 
   const field = matches[0] as Record<string, unknown>;
@@ -254,6 +267,7 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   if (!match || !files.length) throw new Error(`Chưa có file HTTPS trong cột ${fileField} của dòng Base sau khi chờ AnyCross.`);
   const fileBaseField = (await client.listFields()).find(field => fieldKey(field.field_name) === fieldKey(fileField));
   if (!fileBaseField) throw new Error(`Không tìm thấy field ID của cột Base ${fileField}.`);
+  const approvalDefinitionForm = await client.getApprovalDefinitionForm(approvalCode);
   let updatedForm = instance.form;
   for (const file of files) {
     const fileCode = await client.uploadApprovalFile(file.title, file.url, file.fileToken, {
@@ -263,7 +277,7 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     });
     // The task API accepts the approval form payload on approval. Node form permissions
     // determine whether this attachment field is editable by the assigned approver.
-    updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode);
+    updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode, approvalDefinitionForm);
   }
   await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: `VAT file attached for request no. ${match.requestNo}.` });
   return "approved";

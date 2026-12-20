@@ -323,6 +323,20 @@ export class LarkBaseClient {
     return res.data.data;
   }
 
+  async getApprovalDefinitionForm(approvalCode: string): Promise<string> {
+    const headers = await this.authHeader();
+    const res = await this.http.get<{
+      code: number;
+      msg: string;
+      data?: { form?: unknown };
+    }>(`/approval/v4/approvals/${encodeURIComponent(approvalCode)}`, { headers });
+    if (res.data.code !== 0) {
+      throw new LarkApiError(`Láº¥y form Ä‘á»‹nh nghÄ©a Approval lá»—i (code ${res.data.code}): ${res.data.msg}`, res.data.code);
+    }
+    if (typeof res.data.data?.form !== "string") throw new Error("Approval definition did not return its form schema.");
+    return res.data.data.form;
+  }
+
   async listApprovalComments(instanceCode: string, userId: string): Promise<string[]> {
     const headers = await this.authHeader();
     const res = await this.http.get<{
