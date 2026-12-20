@@ -357,7 +357,8 @@ export class LarkBaseClient {
     formData.set("name", fileName);
     formData.set("type", "attachment");
     formData.set("content", new Blob([bytes], { type: fileResponse.headers.get("content-type") || "application/octet-stream" }), fileName);
-    const response = await fetch(`${this.config.apiBaseUrl.replace(/\/+$/, "")}/approval/openapi/v2/file/upload`, {
+    const approvalUploadUrl = `${new URL(this.config.apiBaseUrl).origin}/approval/openapi/v2/file/upload`;
+    const response = await fetch(approvalUploadUrl, {
       method: "POST",
       headers,
       body: formData,
