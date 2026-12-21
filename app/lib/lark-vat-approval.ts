@@ -233,12 +233,17 @@ function formWithApprovalAttachment(form: string, fieldName: string, fileCode: s
   if (typeof field.id !== "string" || !["attachmentV2", "attachment"].includes(String(field.type))) {
     throw new Error(`Approval field ${fieldName} is not a writable attachment control.`);
   }
-  const current = Array.isArray(field.value) ? field.value.flatMap((item) => {
-    if (typeof item === "string") return [item];
-    if (item && typeof item === "object" && typeof (item as Record<string, unknown>).code === "string") return [(item as Record<string, string>).code];
-    return [];
-  }) : [];
-  field.value = [...new Set([...current, fileCode])];
+  // Preserve the exact attachment entries returned by Approval. Existing user
+  // attachments may be objects without a `code` property and must not be dropped.
+  const current = Array.isArray(field.value)
+    ? [...field.value]
+    : field.value === null || field.value === undefined || field.value === ""
+      ? []
+      : [field.value];
+  const alreadyIncluded = current.some((item) =>
+    item === fileCode || (item && typeof item === "object" && (item as Record<string, unknown>).code === fileCode)
+  );
+  field.value = alreadyIncluded ? current : [...current, fileCode];
   return JSON.stringify(values);
 }
 

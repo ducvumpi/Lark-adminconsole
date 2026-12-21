@@ -35,8 +35,18 @@ function pollVatUntilReadyInBackground(event: Parameters<typeof checkVatApproval
           return;
         }
       } catch (error) {
-        console.error("Lark approval VAT: background readiness check failed", {
-          ...larkErrorCodes(error),
+        const errorDetails = larkErrorCodes(error);
+        if (errorDetails.apiCode === 1390001) {
+          console.info("Lark approval VAT: approval task already ended; stopping retries", {
+            ...errorDetails,
+            attempts,
+            eventId: eventId || undefined,
+          });
+          if (eventId) seenApprovalEvents.set(eventId, Date.now() + 3600000);
+          return;
+        }
+        console.error("Lark approval VAT: background processing failed", {
+          ...errorDetails,
           reason: error instanceof Error ? error.message : "unknown",
           attempts,
           eventId: eventId || undefined,
@@ -164,7 +174,16 @@ export async function POST(request: Request) {
         const result = await attachVatFileForApprovalTask(payload.event ?? {});
         console.info("Lark approval VAT: processed", { result, eventId: approvalEventId || undefined });
       } catch (error) {
-        console.error("Lark approval VAT: failed", { ...larkErrorCodes(error), reason: error instanceof Error ? error.message : "unknown" });
+        const errorDetails = larkErrorCodes(error);
+        if (errorDetails.apiCode === 1390001) {
+          console.info("Lark approval VAT: approval task already ended; skipping duplicate approve", {
+            ...errorDetails,
+            eventId: approvalEventId || undefined,
+          });
+          if (approvalEventId) seenApprovalEvents.set(approvalEventId, Date.now() + 3600000);
+          return;
+        }
+        console.error("Lark approval VAT: failed", { ...errorDetails, reason: error instanceof Error ? error.message : "unknown" });
         if (approvalEventId) seenApprovalEvents.delete(approvalEventId);
       }
     });
