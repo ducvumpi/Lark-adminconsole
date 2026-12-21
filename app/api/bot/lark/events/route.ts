@@ -7,7 +7,7 @@ import { createBotTableAccess, formatBotTables } from "@/app/lib/lark-bot-tables
 import { BaseQueryError } from "@/app/lib/lark-ai-query";
 import { answerWithOpenAI } from "@/app/lib/lark-openai";
 import { answerWithOpenRouter } from "@/app/lib/lark-openrouter";
-import { attachVatFileForApprovalTask, checkVatApprovalTaskReadiness } from "@/app/lib/lark-vat-approval";
+import { attachVatFileForApprovalTask, checkVatApprovalTaskReadiness, syncApprovalRequestToBase } from "@/app/lib/lark-vat-approval";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -39,8 +39,9 @@ export async function POST(request: Request) {
   // { type: "event_callback", event: { type: "approval_task", ... }, uuid, token }.
   // Other events use the v2 header.event_type envelope.
   const eventType = payload.header?.event_type ?? payload.event?.type;
+  const isApprovalInstanceEvent = ["approval.instance.status_changed_v4", "approval_instance"].includes(eventType);
   const isApprovalTaskEvent = ["approval.task.status_changed_v4", "approval.task", "approval_task"].includes(eventType);
-  if (eventType !== "im.message.receive_v1" && !isApprovalTaskEvent) {
+  if (eventType !== "im.message.receive_v1" && !isApprovalTaskEvent && !isApprovalInstanceEvent) {
     console.info("Lark bot: ignored", { reason: "unsupported_event_type", eventType });
     return Response.json({});
   }
@@ -53,6 +54,33 @@ export async function POST(request: Request) {
   const receivedAppId = payload.header?.app_id ?? payload.event?.app_id;
   if (receivedAppId !== botConfig.appId) {
     console.warn("Lark bot: ignored", { reason: "app_id_mismatch", receivedAppId, configuredAppId: botConfig.appId });
+    return Response.json({});
+  }
+  if (isApprovalInstanceEvent) {
+    const event = payload.event ?? {};
+    const approvalEventId = typeof payload.header?.event_id === "string"
+      ? payload.header.event_id
+      : typeof payload.uuid === "string"
+        ? payload.uuid
+        : "";
+    if (approvalEventId) {
+      for (const [key, expiry] of seenApprovalEvents) if (expiry < Date.now()) seenApprovalEvents.delete(key);
+      if (seenApprovalEvents.has(approvalEventId)) return Response.json({});
+      seenApprovalEvents.set(approvalEventId, Date.now() + 3600000);
+    }
+    after(async () => {
+      try {
+        const result = await syncApprovalRequestToBase(event);
+        console.info("Lark approval request: synced to Base", { result, eventId: approvalEventId || undefined });
+      } catch (error) {
+        console.error("Lark approval request: Base sync failed", {
+          ...larkErrorCodes(error),
+          reason: error instanceof Error ? error.message : "unknown",
+          eventId: approvalEventId || undefined,
+        });
+        if (approvalEventId) seenApprovalEvents.delete(approvalEventId);
+      }
+    });
     return Response.json({});
   }
   if (isApprovalTaskEvent) {

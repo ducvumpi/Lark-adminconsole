@@ -456,6 +456,8 @@ export class LarkBaseClient {
         {},
         { headers },
       );
+      // Lark returns 1390007 when this approval definition is already subscribed.
+      if (res.data.code === 1390007) return;
       if (res.data.code !== 0) {
         throw new LarkApiError(`Lark approval event subscription failed (${res.data.code}): ${res.data.msg}`, res.data.code);
       }
@@ -463,6 +465,7 @@ export class LarkBaseClient {
       if (axios.isAxiosError(error)) {
         const response = error.response?.data as { code?: unknown; msg?: unknown; message?: unknown } | undefined;
         const code = typeof response?.code === "number" ? response.code : undefined;
+        if (code === 1390007) return;
         const message = typeof response?.msg === "string"
           ? response.msg
           : typeof response?.message === "string"

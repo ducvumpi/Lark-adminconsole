@@ -94,6 +94,66 @@ function formFieldNames(form: string): string[] {
   return [...names];
 }
 
+function approvalFormEntries(form: string): Array<{ name: string; value: unknown }> {
+  let values: unknown;
+  try { values = JSON.parse(form); } catch { return []; }
+  const entries: Array<{ name: string; value: unknown }> = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    const name = text(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+    if (name && Object.hasOwn(item, "value")) {
+      entries.push({ name, value: item.value });
+      return;
+    }
+    Object.values(item).forEach(visit);
+  };
+  visit(values);
+  return entries;
+}
+
+function approvalValueForBase(value: unknown, fieldType: number): unknown {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (fieldType === 1 || fieldType === 3 || fieldType === 13) return text(value);
+  if (fieldType === 2) {
+    const number = typeof value === "number" ? value : Number(text(value));
+    return Number.isFinite(number) ? number : undefined;
+  }
+  if (fieldType === 4) {
+    const values = Array.isArray(value) ? value.map(text).filter(Boolean) : [text(value)].filter(Boolean);
+    return values.length ? values : undefined;
+  }
+  if (fieldType === 5) {
+    const timestamp = typeof value === "number" ? value : Number(text(value));
+    if (Number.isFinite(timestamp) && timestamp > 0) return timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+    return value;
+  }
+  if (fieldType === 7) {
+    if (typeof value === "boolean") return value;
+    const normalized = text(value).toLocaleLowerCase("en");
+    if (["true", "yes", "1"].includes(normalized)) return true;
+    if (["false", "no", "0"].includes(normalized)) return false;
+  }
+  return undefined;
+}
+
+function approvalStatusForBase(status: unknown): string {
+  switch (status) {
+    case "PENDING": return "Under Review";
+    case "APPROVED": return "Approved";
+    case "REJECTED": return "Rejected";
+    case "CANCELED": return "Canceled";
+    case "DELETED": return "Deleted";
+    case "REVERTED": return "Recalled";
+    case "OVERTIME_CLOSE": return "Terminated";
+    default: return "";
+  }
+}
+
 function attachments(value: unknown): ApprovalAttachment[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry): ApprovalAttachment[] => {
@@ -186,6 +246,68 @@ export type VatApprovalReadiness =
   | { status: "ignored" }
   | { status: "waiting"; reason: "request_no_missing" | "base_record_missing" | "vat_file_missing"; availableFields?: string[] }
   | { status: "ready" };
+
+export async function syncApprovalRequestToBase(rawEvent: ApprovalTaskEvent): Promise<"created" | "updated" | "ignored"> {
+  const event = rawEvent.object && typeof rawEvent.object === "object" ? rawEvent.object : rawEvent;
+  const approvalCode = (process.env.LARK_VAT_APPROVAL_CODE || DEFAULT_APPROVAL_CODE).trim();
+  const instanceCode = typeof event.instance_code === "string" ? event.instance_code : "";
+  if (event.approval_code !== approvalCode || !instanceCode) return "ignored";
+
+  const botConfig = getBotConfig();
+  const client = new LarkBaseClient({
+    config: {
+      ...botConfig,
+      baseAppToken: (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim(),
+      tableId: (process.env.LARK_VAT_TABLE_ID || "tblQFqS1jLuImRa2").trim(),
+    },
+    signal: AbortSignal.timeout(20000),
+  });
+  const instance = await client.getApprovalInstance(instanceCode);
+  const fields = await client.listFields();
+  const byKey = new Map(fields.map((field) => [fieldKey(field.field_name), field]));
+  const writableTypes = new Set([1, 2, 3, 4, 5, 7, 13]);
+  const recordFields: Record<string, unknown> = {};
+  for (const entry of approvalFormEntries(instance.form)) {
+    const field = byKey.get(fieldKey(entry.name));
+    if (!field || !writableTypes.has(field.type)) continue;
+    const value = approvalValueForBase(entry.value, field.type);
+    if (value !== undefined) recordFields[field.field_name] = value;
+  }
+
+  const requestField = byKey.get(fieldKey("Request No."));
+  if (!requestField || requestField.type !== 1) throw new Error("Base table is missing the text field Request No.");
+  const requestNo = formField(instance.form, (process.env.LARK_VAT_APPROVAL_REQUEST_FIELD || "Request No.").trim())
+    || instance.serial_number?.trim()
+    || formField(instance.form, "Key");
+  if (!requestNo) throw new Error("Approval request has no Request No. or serial number to use as its Base key.");
+  recordFields[requestField.field_name] = requestNo;
+
+  const statusField = byKey.get(fieldKey("Status"));
+  const statusValue = approvalStatusForBase(event.status ?? instance.status);
+  if (statusField?.type === 3 && statusValue) {
+    const options = statusField.property?.options?.map((option) => option.name) ?? [];
+    if (!options.length || options.includes(statusValue)) recordFields[statusField.field_name] = statusValue;
+  }
+  const submittedAtField = byKey.get(fieldKey("Submitted at"));
+  const startTime = Number(instance.start_time);
+  if (submittedAtField?.type === 5 && Number.isFinite(startTime) && startTime > 0) {
+    recordFields[submittedAtField.field_name] = startTime < 1_000_000_000_000 ? startTime * 1000 : startTime;
+  }
+
+  const fieldTypeMap = new Map(fields.map((field) => [field.field_name, field.type]));
+  const matches = await client.searchRecords({
+    conditions: [{ field_name: requestField.field_name, operator: "is", value: [requestNo] }],
+    pageSize: 5,
+    fieldNames: [requestField.field_name],
+  });
+  if (matches.items.length > 1) throw new Error(`Base has multiple rows for request no. ${requestNo}.`);
+  if (matches.items[0]) {
+    await client.updateRecord(matches.items[0].record_id, recordFields, fieldTypeMap);
+    return "updated";
+  }
+  await client.createRecord(recordFields, fieldTypeMap);
+  return "created";
+}
 
 function getReadinessClient(): LarkBaseClient {
   if (!readinessClient) {
