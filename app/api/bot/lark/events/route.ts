@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { after } from "next/server";
 import { BOT_HELP, decodeLarkEvent, formatBaseRecords, larkErrorCodes, normalizeBotText, parseBaseCommand } from "@/app/lib/lark-bot";
 import { LarkBaseClient } from "@/app/lib/lark-client";
@@ -10,99 +10,52 @@ import { answerWithOpenRouter } from "@/app/lib/lark-openrouter";
 import { attachVatFileForApprovalTask, checkVatApprovalTaskReadiness, syncApprovalRequestToBase } from "@/app/lib/lark-vat-approval";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 const APPROVAL_CALLBACK_BUDGET_MS = 2900;
-const VAT_RETRY_HEADER = "x-lark-vat-retry-signature";
 const VAT_RETRY_INTERVAL_MS = 10000;
-const VAT_RETRY_LIMIT = 30;
-
-type VatRetryPayload = {
-  kind: "vat-approval-readiness";
-  event: Parameters<typeof checkVatApprovalTaskReadiness>[0];
-  eventId: string;
-  attempt: number;
-};
-
-function vatRetrySignature(token: string, body: string): string {
-  return createHmac("sha256", token).update(body).digest("hex");
-}
-
-function scheduleVatRetry(url: string, token: string, payload: VatRetryPayload) {
-  after(async () => {
-    await new Promise(resolve => setTimeout(resolve, VAT_RETRY_INTERVAL_MS));
-    const body = JSON.stringify(payload);
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", [VAT_RETRY_HEADER]: vatRetrySignature(token, body) },
-        body,
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!response.ok) console.error("Lark approval VAT: scheduled readiness retry failed", { status: response.status, attempt: payload.attempt });
-    } catch (error) {
-      console.error("Lark approval VAT: could not schedule readiness retry", {
-        reason: error instanceof Error ? error.message : "unknown",
-        attempt: payload.attempt,
-      });
-    }
-  });
-}
+const VAT_RETRY_WINDOW_MS = 240000;
 
 // Best-effort local deduplication. Lark also deduplicates replies using uuid.
 const seen = new Map<string, number>();
 const seenApprovalEvents = new Map<string, number>();
+
+function pollVatUntilReadyInBackground(event: Parameters<typeof checkVatApprovalTaskReadiness>[0], eventId: string) {
+  after(async () => {
+    const deadline = Date.now() + VAT_RETRY_WINDOW_MS;
+    let attempts = 0;
+    while (Date.now() < deadline) {
+      attempts++;
+      try {
+        const readiness = await checkVatApprovalTaskReadiness(event);
+        if (readiness.status === "ignored") return;
+        if (readiness.status === "ready") {
+          const result = await attachVatFileForApprovalTask(event);
+          console.info("Lark approval VAT: processed after Base sync", { result, attempts, eventId: eventId || undefined });
+          if (eventId) seenApprovalEvents.set(eventId, Date.now() + 3600000);
+          return;
+        }
+      } catch (error) {
+        console.error("Lark approval VAT: background readiness check failed", {
+          ...larkErrorCodes(error),
+          reason: error instanceof Error ? error.message : "unknown",
+          attempts,
+          eventId: eventId || undefined,
+        });
+      }
+      await new Promise(resolve => setTimeout(resolve, VAT_RETRY_INTERVAL_MS));
+    }
+    console.info("Lark approval VAT: still waiting for Base sync; relying on Lark event retry", {
+      attempts,
+      eventId: eventId || undefined,
+    });
+  });
+}
 
 export async function POST(request: Request) {
   const token = process.env.LARK_VERIFICATION_TOKEN?.trim();
   if (!token) {
     console.error("Lark bot: not configured", { reason: "verification_token_missing" });
     return Response.json({ error: "Bot not configured" }, { status: 503 });
-  }
-  const internalRetrySignature = request.headers.get(VAT_RETRY_HEADER);
-  if (internalRetrySignature) {
-    const body = await request.text();
-    const expectedSignature = vatRetrySignature(token, body);
-    const supplied = Buffer.from(internalRetrySignature, "utf8");
-    const expected = Buffer.from(expectedSignature, "utf8");
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      return Response.json({ error: "Invalid internal retry signature" }, { status: 401 });
-    }
-    let retry: VatRetryPayload;
-    try {
-      retry = JSON.parse(body) as VatRetryPayload;
-    } catch {
-      return Response.json({ error: "Invalid internal retry payload" }, { status: 400 });
-    }
-    if (retry.kind !== "vat-approval-readiness" || !retry.event || !Number.isInteger(retry.attempt) || retry.attempt < 1) {
-      return Response.json({ error: "Invalid internal retry payload" }, { status: 400 });
-    }
-    try {
-      const readiness = await checkVatApprovalTaskReadiness(retry.event);
-      if (readiness.status === "ignored") return Response.json({ status: "ignored" });
-      if (readiness.status === "ready") {
-        const result = await attachVatFileForApprovalTask(retry.event);
-        if (retry.eventId) seenApprovalEvents.set(retry.eventId, Date.now() + 3600000);
-        console.info("Lark approval VAT: processed after Base sync", { result, attempts: retry.attempt, eventId: retry.eventId || undefined });
-        return Response.json({ status: result });
-      }
-      if (retry.attempt < VAT_RETRY_LIMIT) {
-        scheduleVatRetry(request.url, token, { ...retry, attempt: retry.attempt + 1 });
-      } else {
-        console.info("Lark approval VAT: stopped readiness retries after limit", { attempt: retry.attempt, eventId: retry.eventId || undefined });
-      }
-      return Response.json({ status: "waiting", reason: readiness.reason });
-    } catch (error) {
-      console.error("Lark approval VAT: scheduled readiness check failed", {
-        ...larkErrorCodes(error),
-        reason: error instanceof Error ? error.message : "unknown",
-        attempt: retry.attempt,
-        eventId: retry.eventId || undefined,
-      });
-      if (retry.attempt < VAT_RETRY_LIMIT) {
-        scheduleVatRetry(request.url, token, { ...retry, attempt: retry.attempt + 1 });
-      }
-      return Response.json({ status: "retry-scheduled" });
-    }
   }
   let payload;
   try {
@@ -174,12 +127,7 @@ export async function POST(request: Request) {
       for (const [key, expiry] of seenApprovalEvents) if (expiry < Date.now()) seenApprovalEvents.delete(key);
       if (seenApprovalEvents.has(approvalEventId)) return Response.json({});
     }
-    const retryVatTask = () => scheduleVatRetry(request.url, token, {
-      kind: "vat-approval-readiness",
-      event: payload.event ?? {},
-      eventId: approvalEventId,
-      attempt: 1,
-    });
+    const retryVatTask = () => pollVatUntilReadyInBackground(payload.event ?? {}, approvalEventId);
     let readiness;
     const readinessStartedAt = Date.now();
     try {
