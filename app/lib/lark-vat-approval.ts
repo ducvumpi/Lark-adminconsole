@@ -193,7 +193,40 @@ async function findVatBaseMatch(
   return match;
 }
 
-function formWithApprovalAttachment(form: string, fieldName: string, fileCode: string, definitionForm?: string): string {
+function approvalAttachmentControl(form: string, fieldName: string): Record<string, unknown> | undefined {
+  let values: unknown;
+  try { values = JSON.parse(form); } catch { return undefined; }
+  const target = fieldKey(fieldName);
+  let found: Record<string, unknown> | undefined;
+  const visit = (value: unknown) => {
+    if (found) return;
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    const name = fieldKey(item.name ?? item.label ?? item.title ?? item.field_name ?? item.fieldName);
+    if (name === target) {
+      found = item;
+      return;
+    }
+    Object.values(item).forEach(visit);
+  };
+  visit(values);
+  return found;
+}
+
+function approvalAttachmentNames(ext: unknown, count: number): string[] {
+  if (Array.isArray(ext)) return ext.map(text);
+  if (typeof ext !== "string") return [];
+  const quoted = [...ext.matchAll(/'((?:[^']|'')*)'|"([^"]*)"/g)]
+    .map((match) => (match[1] ?? match[2] ?? "").replace(/''/g, "'"));
+  if (quoted.length) return quoted;
+  return ext.split(",").map((name) => name.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean).slice(0, count);
+}
+
+function formWithApprovalAttachments(form: string, fieldName: string, fileCodes: string[], definitionForm?: string): string {
   let values: unknown;
   try { values = JSON.parse(form); } catch { throw new Error("Approval form is not valid JSON."); }
   if (!Array.isArray(values)) throw new Error("Approval form is not a control list.");
@@ -233,17 +266,9 @@ function formWithApprovalAttachment(form: string, fieldName: string, fileCode: s
   if (typeof field.id !== "string" || !["attachmentV2", "attachment"].includes(String(field.type))) {
     throw new Error(`Approval field ${fieldName} is not a writable attachment control.`);
   }
-  // Preserve the exact attachment entries returned by Approval. Existing user
-  // attachments may be objects without a `code` property and must not be dropped.
-  const current = Array.isArray(field.value)
-    ? [...field.value]
-    : field.value === null || field.value === undefined || field.value === ""
-      ? []
-      : [field.value];
-  const alreadyIncluded = current.some((item) =>
-    item === fileCode || (item && typeof item === "object" && (item as Record<string, unknown>).code === fileCode)
-  );
-  field.value = alreadyIncluded ? current : [...current, fileCode];
+  // Approval instance reads return attachment URLs, while approve writes require
+  // upload codes. The caller re-uploads existing files and supplies every code.
+  field.value = [...new Set(fileCodes)];
   return JSON.stringify(values);
 }
 
@@ -396,17 +421,53 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
   const fileBaseField = (await client.listFields()).find(field => fieldKey(field.field_name) === fieldKey(fileField));
   if (!fileBaseField) throw new Error(`Không tìm thấy field ID của cột Base ${fileField}.`);
   const approvalDefinitionForm = await client.getApprovalDefinitionForm(approvalCode);
-  let updatedForm = instance.form;
+  const existingAttachmentControl = approvalAttachmentControl(instance.form, approvalAttachmentField);
+  const existingAttachmentValues = Array.isArray(existingAttachmentControl?.value)
+    ? existingAttachmentControl.value
+    : existingAttachmentControl?.value === null || existingAttachmentControl?.value === undefined || existingAttachmentControl.value === ""
+      ? []
+      : [existingAttachmentControl.value];
+  const existingNames = approvalAttachmentNames(existingAttachmentControl?.ext, existingAttachmentValues.length);
+  const attachmentCodes: string[] = [];
+  for (const [index, entry] of existingAttachmentValues.entries()) {
+    const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
+    const existingCode = typeof entry === "string"
+      ? (/^https:\/\//i.test(entry) ? "" : entry)
+      : typeof item?.code === "string"
+        ? item.code
+        : "";
+    if (existingCode) {
+      attachmentCodes.push(existingCode);
+      continue;
+    }
+    const url = typeof entry === "string"
+      ? entry
+      : typeof item?.url === "string"
+        ? item.url
+        : typeof item?.download_url === "string"
+          ? item.download_url
+          : "";
+    const fileToken = typeof item?.file_token === "string"
+      ? item.file_token
+      : typeof item?.token === "string"
+        ? item.token
+        : undefined;
+    if (!url && !fileToken) {
+      throw new Error("Cannot safely preserve an existing Approval attachment; refusing to overwrite the user's file.");
+    }
+    const title = text(item?.name ?? item?.title) || existingNames[index] || `Approval attachment ${index + 1}`;
+    attachmentCodes.push(await client.uploadApprovalFile(title, url, fileToken));
+  }
+
   for (const file of files) {
     const fileCode = await client.uploadApprovalFile(file.title, file.url, file.fileToken, {
       tableId,
       fieldId: fileBaseField.field_id,
       recordId: match.recordId,
     });
-    // The task API accepts the approval form payload on approval. Node form permissions
-    // determine whether this attachment field is editable by the assigned approver.
-    updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode, approvalDefinitionForm);
+    attachmentCodes.push(fileCode);
   }
+  const updatedForm = formWithApprovalAttachments(instance.form, approvalAttachmentField, attachmentCodes, approvalDefinitionForm);
   await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: "Hệ thống Bot xuất file thông tin" });
   return "approved";
 }
