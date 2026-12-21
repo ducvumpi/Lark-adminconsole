@@ -447,13 +447,34 @@ export class LarkBaseClient {
 
   async subscribeApprovalEvents(approvalCode: string): Promise<void> {
     const headers = await this.authHeader();
-    const res = await this.http.post(
-      `/approval/v4/approvals/${encodeURIComponent(approvalCode)}/subscribe`,
-      {},
-      { headers },
-    );
-    if (res.data.code !== 0) {
-      throw new LarkApiError(`Lark approval event subscription failed (${res.data.code}): ${res.data.msg}`, res.data.code);
+    try {
+      const res = await this.http.post<{
+        code: number;
+        msg: string;
+      }>(
+        `/approval/v4/${encodeURIComponent(approvalCode)}/subscribe`,
+        {},
+        { headers },
+      );
+      if (res.data.code !== 0) {
+        throw new LarkApiError(`Lark approval event subscription failed (${res.data.code}): ${res.data.msg}`, res.data.code);
+      }
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        const response = error.response?.data as { code?: unknown; msg?: unknown; message?: unknown } | undefined;
+        const code = typeof response?.code === "number" ? response.code : undefined;
+        const message = typeof response?.msg === "string"
+          ? response.msg
+          : typeof response?.message === "string"
+            ? response.message
+            : error.message;
+        const status = error.response?.status;
+        throw new LarkApiError(
+          `Lark approval event subscription failed${status ? ` (HTTP ${status}` : ""}${code !== undefined ? `${status ? ", " : " ("}code ${code}` : ""}${status || code !== undefined ? ")" : ""}: ${message}`,
+          code,
+        );
+      }
+      throw error;
     }
   }
 
