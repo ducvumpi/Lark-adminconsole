@@ -452,7 +452,7 @@ export class LarkBaseClient {
         code: number;
         msg: string;
       }>(
-        `/approval/v4/${encodeURIComponent(approvalCode)}/subscribe`,
+        `/approval/v4/approvals/${encodeURIComponent(approvalCode)}/subscribe`,
         {},
         { headers },
       );
