@@ -4,6 +4,7 @@ import { getBotConfig } from "@/app/lib/lark-bot-config";
 const DEFAULT_APPROVAL_CODE = "B7AB0E71-6E4D-4DF8-A9A2-1207A9068881";
 const VAT_REQUEST_FIELD = "Request No.";
 const VAT_FILE_FIELD = "File xuất VAT";
+const READINESS_API_TIMEOUT_MS = 2800;
 let readinessClient: LarkBaseClient | undefined;
 
 type ApprovalTaskEvent = {
@@ -195,7 +196,7 @@ function getReadinessClient(): LarkBaseClient {
         baseAppToken: (process.env.LARK_VAT_BASE_APP_TOKEN || "KlNib1aTDaVGsOs7q2xltAojguf").trim(),
         tableId: (process.env.LARK_VAT_TABLE_ID || "tblQFqS1jLuImRa2").trim(),
       },
-      timeoutMs: 2500,
+      timeoutMs: READINESS_API_TIMEOUT_MS,
     });
   }
   return readinessClient;

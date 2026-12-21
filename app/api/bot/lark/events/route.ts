@@ -11,6 +11,7 @@ import { attachVatFileForApprovalTask, checkVatApprovalTaskReadiness } from "@/a
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+const APPROVAL_CALLBACK_BUDGET_MS = 2900;
 
 // Best-effort local deduplication. Lark also deduplicates replies using uuid.
 const seen = new Map<string, number>();
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "Approval VAT source data is not ready." }, { status: 503 });
     }
     const readinessDurationMs = Date.now() - readinessStartedAt;
-    if (readinessDurationMs > 2500) {
+    if (readinessDurationMs > APPROVAL_CALLBACK_BUDGET_MS) {
       console.info("Lark approval VAT: readiness check exceeded callback budget; requesting event retry", {
         readinessDurationMs,
         eventId: approvalEventId || undefined,
