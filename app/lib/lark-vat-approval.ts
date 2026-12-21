@@ -279,6 +279,6 @@ export async function attachVatFileForApprovalTask(rawEvent: ApprovalTaskEvent):
     // determine whether this attachment field is editable by the assigned approver.
     updatedForm = formWithApprovalAttachment(updatedForm, approvalAttachmentField, fileCode, approvalDefinitionForm);
   }
-  await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: `VAT file attached for request no. ${match.requestNo}.` });
+  await client.approveApprovalTask({ approvalCode, instanceCode, taskId, userId: botUserId, form: updatedForm, comment: "Hệ thống Bot xuất file thông tin" });
   return "approved";
 }
